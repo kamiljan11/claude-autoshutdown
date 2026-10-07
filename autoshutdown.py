@@ -47,6 +47,7 @@ from i18n import (
 from monitor import (
     Session,
     SessionScanner,
+    SustainedIdle,
     Verdict,
     claude_processes_without_registry,
     describe_event,
@@ -515,6 +516,7 @@ class MonitorThread(threading.Thread):
         self.last_process_scan = 0.0
         self.cached_guard_hits: list[str] | None = []
         self.cached_stray_pids: list[int] = []
+        self.idle_filter = SustainedIdle()
 
     def stop(self) -> None:
         self._stop.set()
@@ -563,7 +565,8 @@ class MonitorThread(threading.Thread):
             quiet_seconds=float(cfg["quiet_seconds"]),
             armed=self.app.armed,
             stop_file_present=stop_file_present(),
-            human_idle=probe.human_idle_seconds(),
+            human_idle=self.idle_filter.update(
+                probe.human_idle_seconds(), time.time(), away=probe.user_away()),
             require_human_idle=bool(cfg["require_human_idle"]),
             human_idle_required=float(cfg["human_idle_required"]),
             allow_zero_sessions=bool(cfg["allow_zero_sessions"]),

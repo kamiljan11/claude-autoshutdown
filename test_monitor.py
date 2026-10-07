@@ -598,3 +598,43 @@ def test_resolve_language(setting, expected):
 def test_nieznany_klucz_nie_jest_pustym_napisem():
     """Literowka w kluczu ma byc WIDOCZNA (sam klucz), nie cichym pustym labelem."""
     assert t("no.such.key") == "no.such.key"
+
+
+# --- SustainedIdle: fantomowe wejscie (incydent 2026-10-07) -------------------
+def test_sustained_idle_ignores_isolated_blips():
+    from monitor import SustainedIdle
+    f = SustainedIdle()
+    now = 0.0
+    f.update(10_000.0, now)
+    out = 0.0
+    # 15 min, co 10 s; co ~2 min pojedynczy impuls (raw idle 1 s)
+    for k in range(1, 91):
+        now += 10
+        raw = 1.0 if k % 12 == 0 else min(now, 10_000.0)
+        out = f.update(raw, now)
+    assert out >= 600
+
+
+def test_sustained_idle_counts_real_activity():
+    from monitor import SustainedIdle
+    f = SustainedIdle()
+    now = 0.0
+    out = f.update(5000.0, now)
+    for _ in range(3):
+        now += 10
+        out = f.update(2.0, now)
+    assert out < 15
+
+
+def test_sustained_idle_away_ignores_input():
+    from monitor import SustainedIdle
+    f = SustainedIdle()
+    out = f.update(700.0, 0.0)
+    for k in range(1, 6):
+        out = f.update(1.0, k * 10.0, away=True)
+    assert out >= 700
+
+
+def test_sustained_idle_unknown_blocks():
+    from monitor import SustainedIdle
+    assert SustainedIdle().update(-1.0, 0.0) == -1.0

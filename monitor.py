@@ -390,6 +390,51 @@ class SessionScanner:
         return found
 
 
+class SustainedIdle:
+    """Bezczynnosc czlowieka odporna na fantomowe wejscie.
+
+    2026-10-07: noc z 6 na 7 X - uzbrojony program nie wylaczyl laptopa, bo
+    pojedyncze, rozrzucone co 1-5 min impulsy wejscia (brak czlowieka) zerowaly
+    licznik Muttera i nigdy nie dobil do 600 s. Prawdziwa praca daje wejscie w
+    kolejnych pomiarach; pojedynczy impuls w izolacji jest ignorowany.
+
+    - aktywny pomiar = surowy idle <= odstep od poprzedniego pomiaru (+ zapas)
+    - ruch liczy sie, gdy aktywnych jest >= active_polls pomiarow z rzedu
+    - away=True (klapa zamknieta / ekran zablokowany) -> wejscie w ogole sie nie liczy
+    - nieznany pomiar (-1) zostaje -1 (blokuje, decyzja 2026-10-02)
+    """
+
+    def __init__(self, active_polls: int = 2, slack: float = 3.0) -> None:
+        self.active_polls = max(1, active_polls)
+        self.slack = slack
+        self.last_real: float | None = None
+        self.last_poll: float | None = None
+        self.streak = 0
+        self.ignored_blips = 0
+
+    def update(self, raw_idle: float, now: float, away: bool = False) -> float:
+        if raw_idle < 0:
+            self.last_poll = now
+            self.streak = 0
+            return -1.0
+        gap = (now - self.last_poll) if self.last_poll is not None else 0.0
+        self.last_poll = now
+        if self.last_real is None:
+            self.last_real = now - raw_idle
+            self.streak = 1 if raw_idle <= self.slack else 0
+            return now - self.last_real
+        if away:
+            self.streak = 0
+            return max(now - self.last_real, raw_idle)
+        active = raw_idle <= gap + self.slack
+        self.streak = self.streak + 1 if active else 0
+        if self.streak >= self.active_polls:
+            self.last_real = max(self.last_real, now - raw_idle)
+        elif active:
+            self.ignored_blips += 1
+        return max(now - self.last_real, raw_idle)
+
+
 # --------------------------------------------------------------------------- #
 # Silnik decyzyjny (czysta funkcja - latwa do przetestowania)
 # --------------------------------------------------------------------------- #

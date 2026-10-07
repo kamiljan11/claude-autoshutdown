@@ -113,6 +113,11 @@ def probe_process(pid: int) -> ProcInfo:
         _kernel32.CloseHandle(handle)
 
 
+def user_away() -> bool:
+    """Na Windows brak sygnalu klapy/blokady - zawsze False (zachowanie jak dotad)."""
+    return False
+
+
 def human_idle_seconds() -> float:
     """Ile sekund od ostatniego ruchu myszy / klawisza. -1 gdy nieznane."""
     if not IS_WINDOWS:

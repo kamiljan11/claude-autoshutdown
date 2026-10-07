@@ -206,6 +206,37 @@ def human_idle_seconds() -> float:
     return -1.0
 
 
+def lid_closed() -> bool:
+    """True gdy klapa laptopa jest zamknieta (ACPI). Przy zamknietej klapie nikt nie siedzi przy komputerze."""
+    if not IS_LINUX:
+        return False
+    try:
+        for state in Path("/proc/acpi/button/lid").glob("*/state"):
+            if "closed" in state.read_text():
+                return True
+    except OSError:
+        pass
+    return False
+
+
+_GNOME_LOCKED = ["gdbus", "call", "--session", "--dest", "org.gnome.ScreenSaver",
+                 "--object-path", "/org/gnome/ScreenSaver",
+                 "--method", "org.gnome.ScreenSaver.GetActive"]
+
+
+def screen_locked() -> bool:
+    """True gdy sesja GNOME jest zablokowana. Fantomowy ruch nie odblokuje ekranu - haslo tak."""
+    if not IS_LINUX:
+        return False
+    out = _query(_GNOME_LOCKED)
+    return bool(out) and "true" in out
+
+
+def user_away() -> bool:
+    """Twardy dowod nieobecnosci: zamknieta klapa albo zablokowany ekran."""
+    return lid_closed() or screen_locked()
+
+
 # --- akcje zasilania ----------------------------------------------------------
 @dataclass(frozen=True)
 class PowerAction:
