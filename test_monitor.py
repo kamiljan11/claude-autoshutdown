@@ -638,3 +638,49 @@ def test_sustained_idle_away_ignores_input():
 def test_sustained_idle_unknown_blocks():
     from monitor import SustainedIdle
     assert SustainedIdle().update(-1.0, 0.0) == -1.0
+
+
+# --------------------------------------------------------------------------- #
+# Porzucona tura (2026-11-01: noce 12.10 i 21/22.10 blokowane 8 h przez przerwana ture)
+# --------------------------------------------------------------------------- #
+from monitor import ABANDONED_TURN_SECONDS, poweroff_armed, write_app_state
+
+
+def test_otwarta_tura_po_limicie_ciszy_jest_porzucona():
+    assert is_working(**{**IDLE, "turn": TURN_OPEN, "silence": ABANDONED_TURN_SECONDS}) is False
+    assert is_working(**{**IDLE, "turn": TURN_OPEN, "silence": ABANDONED_TURN_SECONDS - 1}) is True
+
+
+def test_porzucenie_nie_dotyczy_subagentow_ani_unknown():
+    long = ABANDONED_TURN_SECONDS * 4
+    assert is_working(**{**IDLE, "turn": TURN_OPEN, "silence": long, "active_subagents": 1}) is True
+    assert is_working(**{**IDLE, "turn": TURN_UNKNOWN, "silence": long}) is True
+
+
+def test_limit_zero_wylacza_porzucanie():
+    assert is_working(**{**IDLE, "turn": TURN_OPEN, "silence": 10 ** 7, "abandoned_after": 0}) is True
+
+
+def test_porzucona_tura_nie_blokuje_wylaczenia():
+    stuck = make_session(working=False, silence=8 * 3600.0, turn=TURN_OPEN,
+                         turn_reason="turn.model_thinking")
+    assert stuck.abandoned
+    verdict = evaluate([stuck], **BASE_ARGS)
+    assert verdict.ok, verdict.blockers
+    assert "porzucona" in stuck.why or "abandoned" in stuck.why
+
+
+def test_stan_aplikacji_dla_lid_guard(tmp_path):
+    f = tmp_path / "state.json"
+    assert poweroff_armed(f) is False, "brak pliku = nie uzbrojony"
+    write_app_state(armed=True, action="shutdown", dry_run=False, path=f, now=1000.0)
+    assert poweroff_armed(f, now=1010.0) is True
+    assert poweroff_armed(f, now=1000.0 + 61) is False, "nieswiezy wpis = nie uzbrojony"
+    write_app_state(armed=True, action="shutdown", dry_run=True, path=f, now=1000.0)
+    assert poweroff_armed(f, now=1010.0) is False, "dry run nic nie wylacza"
+    write_app_state(armed=True, action="lock", dry_run=False, path=f, now=1000.0)
+    assert poweroff_armed(f, now=1010.0) is False, "lock nie wylacza komputera"
+    write_app_state(armed=False, action="shutdown", dry_run=False, path=f, now=1000.0)
+    assert poweroff_armed(f, now=1010.0) is False
+    f.write_text("{zepsuty")
+    assert poweroff_armed(f, now=1010.0) is False

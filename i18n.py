@@ -121,6 +121,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "turn.no_conversation_record": "no conversation record in transcript",
         # --- why a session counts as working --------------------------------
         "why.blocking_since": "{reason} - blocking for {duration}",
+        "why.abandoned": "abandoned turn ({reason}, silent for {duration}) - not blocking",
         "why.subagents_writing": "{n} subagent(s) writing",
         "why.unknown_turn": "unknown turn state: {reason}",
         "why.fresh_write": "recent transcript write",
@@ -376,6 +377,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "turn.cannot_read": "nie moge odczytac ({error})",
         "turn.no_conversation_record": "brak rekordu rozmowy w transkrypcie",
         "why.blocking_since": "{reason} - blokuje od {duration}",
+        "why.abandoned": "porzucona tura ({reason}, cisza {duration}) - nie blokuje",
         "why.subagents_writing": "{n} subagent(ow) pisze",
         "why.unknown_turn": "nieznany stan tury: {reason}",
         "why.fresh_write": "swiezy zapis w transkrypcie",

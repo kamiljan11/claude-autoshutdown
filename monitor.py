@@ -36,6 +36,14 @@ from probe import (
 # Tolerancja porownania czasu startu procesu (1 s) - chroni przed recyklingiem PID.
 PROC_START_TOLERANCE = PROC_START_UNITS_PER_SECOND
 SUBAGENT_ACTIVE_WINDOW = 120.0  # subagent "swiezy" gdy pisal w ostatnich 2 min
+# Otwarta tura bez zadnego zapisu przez tyle czasu = porzucona (Esc w trakcie narzedzia,
+# crash, zamkniete okno). Noce 12.10 i 21/22.10: taka sesja blokowala wylaczenie 8 h.
+ABANDONED_TURN_SECONDS = 2 * 3600.0
+# Stan uzbrojenia publikowany dla lid-guard (straznik klapy), zeby nie usypial laptopa,
+# ktory autoshutdown wlasnie ma wylaczyc (noc 28/29.10: uspil 4 min przed wylaczeniem).
+APP_STATE_FILE = Path.home() / ".cache/claude-autoshutdown/state.json"
+APP_STATE_MAX_AGE = 60.0
+POWEROFF_ACTIONS = frozenset({"shutdown", "hibernate"})
 SUBAGENT_LIST_LIMIT = 20        # ile subagentow pokazujemy w Podgladzie per sesja
 # Ponizej tego odstepu pomiar %CPU jest smieciem (dzielenie przez mala liczbe daje
 # dziesiatki procent dla spiacego procesu -> sesja na zawsze "PRACUJE").
@@ -94,9 +102,18 @@ class Session:
         return t("state.working") if self.working else t("state.idle")
 
     @property
+    def abandoned(self) -> bool:
+        """Otwarta tura uznana za porzucona: dluga cisza, zero subagentow (patrz is_working)."""
+        return (self.turn == TURN_OPEN and not self.working and self.active_subagents == 0
+                and self.silence >= ABANDONED_TURN_SECONDS)
+
+    @property
     def why(self) -> str:
         """Powod stanu - to trafia do kolumny w GUI."""
         if not self.working:
+            if self.abandoned:
+                return t("why.abandoned", reason=self.turn_text,
+                         duration=fmt_duration(self.silence))
             return self.turn_text or t("why.silence")
         if self.turn == TURN_OPEN:
             # Przerwana tura (np. Esc w trakcie narzedzia) zostaje OPEN na zawsze
@@ -140,6 +157,7 @@ def is_working(
     silence: float,
     quiet_seconds: float,
     active_subagents: int,
+    abandoned_after: float = ABANDONED_TURN_SECONDS,
 ) -> bool:
     """Czy sesja wciaz pracuje. Jedno miejsce z ta decyzja - reszta tylko pyta.
 
@@ -152,6 +170,13 @@ def is_working(
     sie pokrywaja, wiec CPU nie niesie informacji. Zostaje jako kolumna w GUI - do
     patrzenia, nie do decydowania.
     """
+    if (turn == TURN_OPEN and active_subagents == 0 and abandoned_after > 0
+            and silence >= abandoned_after):
+        # Porzucona tura: zaden zapis w transkrypcie ani u subagentow od abandoned_after.
+        # Bez tego przerwana tura (Esc, crash) blokowala wylaczenie na zawsze.
+        # Koszt: pojedyncze narzedzie milczace dluzej niz 2 h tez zostanie uznane za
+        # porzucone. UNKNOWN zostaje nizej i dalej blokuje zawsze.
+        return False
     if turn != TURN_CLOSED:
         # OPEN = praca trwa. UNKNOWN = nie wiemy, a niewiedza NIE jest zgoda na
         # wylaczenie: awaria odczytu, plik zablokowany przez zapis, nieznany format
@@ -489,7 +514,7 @@ def evaluate(
     # Nie tylko OPEN: UNKNOWN tez blokuje. Wczesniej sesja z nieczytelnym ogonem
     # transkryptu przechodzila ten warunek i program raportowal "wszystkie tury
     # domkniete", chociaz nie wiedzial o niej nic.
-    unclosed = [s for s in sessions if s.turn != TURN_CLOSED]
+    unclosed = [s for s in sessions if s.turn != TURN_CLOSED and not s.abandoned]
     checks.append((
         t("check.turns_closed"),
         not unclosed,
@@ -799,3 +824,37 @@ __all__ = [
     "tail_events",
     "turn_state",
 ]
+
+
+# --------------------------------------------------------------------------- #
+# Stan aplikacji dla innych programow (lid-guard)
+# --------------------------------------------------------------------------- #
+def write_app_state(*, armed: bool, action: str, dry_run: bool,
+                    path: Path | None = None, now: float | None = None) -> None:
+    """Zapisuje, czy program jest uzbrojony. Bledy zapisu ignorujemy - to tylko sygnal."""
+    target = path or APP_STATE_FILE
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"ts": time.time() if now is None else now, "pid": os.getpid(),
+                                   "armed": bool(armed), "action": str(action),
+                                   "dry_run": bool(dry_run)}), encoding="utf-8")
+        tmp.replace(target)
+    except OSError:
+        pass
+
+
+def poweroff_armed(path: Path | None = None, now: float | None = None,
+                   max_age: float = APP_STATE_MAX_AGE) -> bool:
+    """Czy autoshutdown jest uzbrojony NA PRAWDZIWE wylaczenie (nie dry run, nie lock/sleep).
+
+    Nieswiezy albo uszkodzony plik = nie (program padl albo nie dziala - nie trzymamy
+    laptopa przytomnego na podstawie starego wpisu).
+    """
+    try:
+        data = json.loads((path or APP_STATE_FILE).read_text(encoding="utf-8"))
+        age = (time.time() if now is None else now) - float(data["ts"])
+        return (0 <= age <= max_age and data.get("armed") is True
+                and data.get("dry_run") is False and data.get("action") in POWEROFF_ACTIONS)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False

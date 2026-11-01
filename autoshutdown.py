@@ -55,6 +55,7 @@ from monitor import (
     fmt_duration,
     matching_guard_processes,
     tail_events,
+    write_app_state,
 )
 
 
@@ -581,6 +582,9 @@ class MonitorThread(threading.Thread):
             unregistered_pids=self.cached_stray_pids,
         )
         self.stable_polls = verdict.stable_polls
+        # Sygnal dla lid-guard: uzbrojony = nie usypiaj przy zamknieciu klapy, daj nam wylaczyc.
+        write_app_state(armed=self.app.armed, action=str(cfg["action"]),
+                        dry_run=bool(cfg["dry_run"]))
         self.results.put(("snapshot", (sessions, verdict, self.scanner.last_error)))
 
 
@@ -1567,8 +1571,11 @@ class ClaudeAutoShutdown:
             # Zamkniecie programu w trakcie odliczania ma zostawic slad w logu.
             self.countdown.cancel(t("countdown.reason.close_app"))
         self._append_log(log_line(t("log.closing")))
+        self.armed = False  # zanim watek monitora zdazy opublikowac jeszcze "uzbrojony"
         self.closing = True
         self.monitor.stop()
+        write_app_state(armed=False, action=str(self.cfg["action"]),
+                        dry_run=bool(self.cfg["dry_run"]))
         LOCK_FILE.unlink(missing_ok=True)
         self.root.destroy()
 
