@@ -135,13 +135,43 @@ def process_names() -> set[str] | None:
         try:
             names.add((base / "comm").read_text(encoding="utf-8", errors="replace")
                       .strip().lower())
-            argv0 = (base / "cmdline").read_bytes().split(b"\0", 1)[0]
+            argv = (base / "cmdline").read_bytes().split(b"\0")
+            argv0 = argv[0]
         except OSError:
             continue  # proces zniknal w trakcie skanu
         if argv0:
             names.add(os.path.basename(argv0.decode("utf-8", "replace")).lower())
+        script = _script_name(argv)
+        if script:
+            names.add(script)
     names.discard("")
     return names or None
+
+
+_INTERPRETERS = ("bash", "sh", "dash", "zsh", "python", "node", "perl", "ruby")
+
+
+def _script_name(argv: list[bytes]) -> str:
+    """Nazwa skryptu uruchomionego przez interpreter (`bash night2.sh` -> `night2.sh`).
+
+    Bez tego straznik widzi tylko `bash`/`python3` i nocny lancuch renderu albo
+    transkrypcja nie blokuja uspienia. `-c "..."` nie ma pliku skryptu - pomijamy,
+    zeby tresc polecenia nie trafiala przypadkiem we wzorzec.
+    """
+    if not argv or not argv[0]:
+        return ""
+    runner = os.path.basename(argv[0].decode("utf-8", "replace")).lower()
+    if not runner.startswith(_INTERPRETERS):
+        return ""
+    rest = [a.decode("utf-8", "replace") for a in argv[1:]]
+    for i, arg in enumerate(rest):
+        if arg == "-c":
+            return ""
+        if arg == "-m":
+            return rest[i + 1].lower() if i + 1 < len(rest) else ""
+        if arg and not arg.startswith("-"):
+            return os.path.basename(arg).lower()
+    return ""
 
 
 # Sesja Claude Code to natywna binarka `claude` z katalogu wersji:
