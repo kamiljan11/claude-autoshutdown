@@ -70,6 +70,24 @@ def claude_dir() -> Path:
     return Path(os.path.expanduser("~")) / ".claude"
 
 
+def claude_dirs() -> list[Path]:
+    """Every local Claude config dir that keeps a session registry.
+
+    The desktop app gives each signed-in account its own config dir
+    (~/.claude, ~/.claude-<account>). A monitor reading only ~/.claude sees zero
+    working sessions while another account's sessions are busy, and lets the
+    machine sleep under them. CLAUDE_CONFIG_DIR still pins one dir (tests, a
+    second install). ~/.claude is always listed, registry or not, so a missing
+    default registry is still reported by the scan and keeps the process
+    cross-check on.
+    """
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        return [claude_dir()]
+    home = Path(os.path.expanduser("~"))
+    extra = [d for d in sorted(home.glob(".claude-*")) if (d / "sessions").is_dir()]
+    return [home / ".claude", *extra]
+
+
 # --------------------------------------------------------------------------- #
 # Model danych
 # --------------------------------------------------------------------------- #
@@ -411,6 +429,49 @@ class SessionScanner:
             if key not in live_transcripts:
                 self._turn_cache.pop(key, None)
 
+        found.sort(key=lambda s: (not s.working, s.name))
+        return found
+
+
+class MultiRootScanner:
+    """One SessionScanner per Claude config dir, read as one registry.
+
+    Same surface the callers use (scan, last_error, is_default_root), so the
+    tray app and lid-guard swap it in without other changes. Without explicit
+    roots the dir list is re-read on every scan: both programs run for days and
+    an account signed in later must not stay invisible until a restart.
+    """
+
+    def __init__(self, roots: list[Path] | None = None) -> None:
+        self._fixed_roots = roots
+        self._by_root: dict[Path, SessionScanner] = {}
+        self.scanners: list[SessionScanner] = []
+        self.last_error: str = ""
+        self._refresh_roots()
+
+    def _refresh_roots(self) -> None:
+        roots = self._fixed_roots or claude_dirs()
+        # Reuse scanners by root so their CPU and turn caches survive the refresh.
+        self._by_root = {r: self._by_root.get(r) or SessionScanner(r) for r in roots}
+        self.scanners = list(self._by_root.values())
+
+    @property
+    def is_default_root(self) -> bool:
+        # The process cross-check is valid once the real ~/.claude is among the
+        # roots: pids registered under any account then count as known. A Claude
+        # process pinned to some other CLAUDE_CONFIG_DIR shows up as a stray,
+        # which blocks shutdown - the safe side.
+        return any(s.is_default_root for s in self.scanners)
+
+    def scan(self, quiet_seconds: float) -> list[Session]:
+        self._refresh_roots()
+        found: list[Session] = []
+        errors: list[str] = []
+        for scanner in self.scanners:
+            found.extend(scanner.scan(quiet_seconds))
+            if scanner.last_error:
+                errors.append(f"{scanner.root.name}: {scanner.last_error}")
+        self.last_error = "; ".join(errors)
         found.sort(key=lambda s: (not s.working, s.name))
         return found
 
@@ -811,11 +872,13 @@ __all__ = [
     "TURN_CLOSED",
     "TURN_OPEN",
     "TURN_UNKNOWN",
+    "MultiRootScanner",
     "Session",
     "SessionScanner",
     "Verdict",
     "classify_turn",
     "claude_dir",
+    "claude_dirs",
     "describe_event",
     "evaluate",
     "fmt_duration",

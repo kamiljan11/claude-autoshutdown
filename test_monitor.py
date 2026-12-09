@@ -684,3 +684,102 @@ def test_stan_aplikacji_dla_lid_guard(tmp_path):
     assert poweroff_armed(f, now=1010.0) is False
     f.write_text("{zepsuty")
     assert poweroff_armed(f, now=1010.0) is False
+
+
+# --------------------------------------------------------------------------- #
+# Several accounts on one machine: ~/.claude and ~/.claude-<account>
+# --------------------------------------------------------------------------- #
+def _fake_root(root: Path, pid: int, name: str) -> None:
+    (root / "sessions").mkdir(parents=True)
+    (root / "projects").mkdir()
+    record = {"pid": pid, "sessionId": f"sid-{pid}", "name": name, "procStart": "1"}
+    (root / "sessions" / f"{pid}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_claude_dirs_finds_every_account_registry(monkeypatch, tmp_path: Path):
+    from monitor import claude_dirs
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".claude" / "sessions").mkdir(parents=True)
+    (tmp_path / ".claude-work" / "sessions").mkdir(parents=True)
+    (tmp_path / ".claude-noregistry").mkdir()
+    (tmp_path / ".claude.json").write_text("{}", encoding="utf-8")
+    assert claude_dirs() == [tmp_path / ".claude", tmp_path / ".claude-work"]
+
+
+def test_claude_dirs_env_override_pins_one_dir(monkeypatch, tmp_path: Path):
+    from monitor import claude_dirs
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".claude-work" / "sessions").mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "pinned"))
+    assert claude_dirs() == [tmp_path / "pinned"]
+
+
+def test_claude_dirs_without_any_registry_keeps_the_default(monkeypatch, tmp_path: Path):
+    """No registry at all must still yield a dir, so the scan reports it missing."""
+    from monitor import claude_dirs
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert claude_dirs() == [tmp_path / ".claude"]
+
+
+def test_multi_root_scanner_sees_sessions_of_both_accounts(monkeypatch, tmp_path: Path):
+    """The bug of 2026-12-09: lid-guard read ~/.claude only, counted 0 working
+    while 3 sessions of the second account were busy."""
+    import monitor
+    from monitor import MultiRootScanner
+    a, b = tmp_path / ".claude", tmp_path / ".claude-work"
+    _fake_root(a, 101, "first")
+    _fake_root(b, 202, "second")
+    monkeypatch.setattr(monitor.SessionScanner, "_is_live_claude", lambda self, meta, proc: True)
+    monkeypatch.setattr(monitor, "probe_process", lambda pid: None)
+    monkeypatch.setattr(monitor.SessionScanner, "_cpu_percent", lambda self, proc: 0.0)
+    scanner = MultiRootScanner([a, b])
+    sessions = scanner.scan(quiet_seconds=300.0)
+    assert sorted(s.pid for s in sessions) == [101, 202]
+    assert scanner.last_error == ""
+
+
+def test_multi_root_scanner_names_the_root_in_errors(tmp_path: Path):
+    from monitor import MultiRootScanner
+    ok, broken = tmp_path / ".claude", tmp_path / ".claude-work"
+    (ok / "sessions").mkdir(parents=True)
+    (broken / "sessions").mkdir(parents=True)
+    (broken / "sessions" / "9.json").write_text("{ broken", encoding="utf-8")
+    scanner = MultiRootScanner([ok, broken])
+    assert scanner.scan(quiet_seconds=300.0) == []
+    assert scanner.last_error.startswith(".claude-work: 9.json")
+
+
+def test_multi_root_cross_check_only_with_the_real_registry(tmp_path: Path):
+    from monitor import MultiRootScanner
+    real = Path(os.path.expanduser("~")) / ".claude"
+    assert MultiRootScanner([tmp_path]).is_default_root is False
+    assert MultiRootScanner([tmp_path, real]).is_default_root is True
+
+
+def test_claude_dirs_keeps_default_even_without_its_registry(monkeypatch, tmp_path: Path):
+    """Only a second account has a registry: ~/.claude stays listed, so the scan
+    still reports it missing and the process cross-check stays on."""
+    from monitor import MultiRootScanner, claude_dirs
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".claude-work" / "sessions").mkdir(parents=True)
+    assert claude_dirs() == [tmp_path / ".claude", tmp_path / ".claude-work"]
+    scanner = MultiRootScanner()
+    scanner.scan(quiet_seconds=300.0)
+    assert scanner.last_error.startswith(".claude: ")
+
+
+def test_multi_root_scanner_picks_up_an_account_added_later(monkeypatch, tmp_path: Path):
+    from monitor import MultiRootScanner
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".claude" / "sessions").mkdir(parents=True)
+    scanner = MultiRootScanner()
+    first = scanner.scanners[0]
+    assert [s.root for s in scanner.scanners] == [tmp_path / ".claude"]
+    (tmp_path / ".claude-late" / "sessions").mkdir(parents=True)
+    scanner.scan(quiet_seconds=300.0)
+    assert [s.root for s in scanner.scanners] == [tmp_path / ".claude", tmp_path / ".claude-late"]
+    assert scanner.scanners[0] is first, "existing scanner (and its caches) must be reused"

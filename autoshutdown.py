@@ -45,8 +45,8 @@ from i18n import (
     t,
 )
 from monitor import (
+    MultiRootScanner,
     Session,
-    SessionScanner,
     SustainedIdle,
     Verdict,
     claude_processes_without_registry,
@@ -510,7 +510,7 @@ class MonitorThread(threading.Thread):
         self.results: queue.Queue = queue.Queue()
         self._stop = threading.Event()
         self._wake = threading.Event()
-        self.scanner = SessionScanner()
+        self.scanner = MultiRootScanner()
         self.stable_polls = 0
         self.saw_any_session = False
         self.last_session_seen = 0.0
