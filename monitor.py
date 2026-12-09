@@ -468,7 +468,13 @@ class MultiRootScanner:
         found: list[Session] = []
         errors: list[str] = []
         for scanner in self.scanners:
-            found.extend(scanner.scan(quiet_seconds))
+            try:
+                found.extend(scanner.scan(quiet_seconds))
+            except OSError as exc:
+                # One unreadable account dir must not hide busy sessions of the
+                # others: callers treat a raised scan as zero working sessions.
+                errors.append(f"{scanner.root.name}: {exc}")
+                continue
             if scanner.last_error:
                 errors.append(f"{scanner.root.name}: {scanner.last_error}")
         self.last_error = "; ".join(errors)

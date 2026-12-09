@@ -783,3 +783,27 @@ def test_multi_root_scanner_picks_up_an_account_added_later(monkeypatch, tmp_pat
     scanner.scan(quiet_seconds=300.0)
     assert [s.root for s in scanner.scanners] == [tmp_path / ".claude", tmp_path / ".claude-late"]
     assert scanner.scanners[0] is first, "existing scanner (and its caches) must be reused"
+
+
+def test_multi_root_scanner_one_unreadable_root_keeps_the_others(monkeypatch, tmp_path: Path):
+    """Ops review 2026-12-09: an OSError from one root escaped scan(), lid-guard
+    then counted 0 working and released the inhibitor over busy sessions."""
+    import monitor
+    from monitor import MultiRootScanner
+    good, bad = tmp_path / ".claude", tmp_path / ".claude-locked"
+    _fake_root(good, 101, "busy")
+    (bad / "sessions").mkdir(parents=True)
+    monkeypatch.setattr(monitor.SessionScanner, "_is_live_claude", lambda self, meta, proc: True)
+    monkeypatch.setattr(monitor, "probe_process", lambda pid: None)
+    monkeypatch.setattr(monitor.SessionScanner, "_cpu_percent", lambda self, proc: 0.0)
+    real_scan = monitor.SessionScanner.scan
+
+    def scan(self, quiet_seconds):
+        if self.root == bad:
+            raise PermissionError(13, "Permission denied", str(bad / "sessions"))
+        return real_scan(self, quiet_seconds)
+
+    monkeypatch.setattr(monitor.SessionScanner, "scan", scan)
+    scanner = MultiRootScanner([good, bad])
+    assert [s.pid for s in scanner.scan(quiet_seconds=300.0)] == [101]
+    assert scanner.last_error.startswith(".claude-locked: ")
