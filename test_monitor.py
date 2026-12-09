@@ -700,6 +700,7 @@ def test_claude_dirs_finds_every_account_registry(monkeypatch, tmp_path: Path):
     from monitor import claude_dirs
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # expanduser on Windows
     (tmp_path / ".claude" / "sessions").mkdir(parents=True)
     (tmp_path / ".claude-work" / "sessions").mkdir(parents=True)
     (tmp_path / ".claude-noregistry").mkdir()
@@ -710,6 +711,7 @@ def test_claude_dirs_finds_every_account_registry(monkeypatch, tmp_path: Path):
 def test_claude_dirs_env_override_pins_one_dir(monkeypatch, tmp_path: Path):
     from monitor import claude_dirs
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # expanduser on Windows
     (tmp_path / ".claude-work" / "sessions").mkdir(parents=True)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "pinned"))
     assert claude_dirs() == [tmp_path / "pinned"]
@@ -720,6 +722,7 @@ def test_claude_dirs_without_any_registry_keeps_the_default(monkeypatch, tmp_pat
     from monitor import claude_dirs
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # expanduser on Windows
     assert claude_dirs() == [tmp_path / ".claude"]
 
 
@@ -764,6 +767,7 @@ def test_claude_dirs_keeps_default_even_without_its_registry(monkeypatch, tmp_pa
     from monitor import MultiRootScanner, claude_dirs
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # expanduser on Windows
     (tmp_path / ".claude-work" / "sessions").mkdir(parents=True)
     assert claude_dirs() == [tmp_path / ".claude", tmp_path / ".claude-work"]
     scanner = MultiRootScanner()
@@ -775,6 +779,7 @@ def test_multi_root_scanner_picks_up_an_account_added_later(monkeypatch, tmp_pat
     from monitor import MultiRootScanner
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # expanduser on Windows
     (tmp_path / ".claude" / "sessions").mkdir(parents=True)
     scanner = MultiRootScanner()
     first = scanner.scanners[0]
