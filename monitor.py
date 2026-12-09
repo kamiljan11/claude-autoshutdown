@@ -36,6 +36,14 @@ from probe import (
 # Tolerancja porownania czasu startu procesu (1 s) - chroni przed recyklingiem PID.
 PROC_START_TOLERANCE = PROC_START_UNITS_PER_SECOND
 SUBAGENT_ACTIVE_WINDOW = 120.0  # subagent "swiezy" gdy pisal w ostatnich 2 min
+# Otwarta tura bez zadnego zapisu przez tyle czasu = porzucona (Esc w trakcie narzedzia,
+# crash, zamkniete okno). Noce 12.10 i 21/22.10: taka sesja blokowala wylaczenie 8 h.
+ABANDONED_TURN_SECONDS = 2 * 3600.0
+# Stan uzbrojenia publikowany dla lid-guard (straznik klapy), zeby nie usypial laptopa,
+# ktory autoshutdown wlasnie ma wylaczyc (noc 28/29.10: uspil 4 min przed wylaczeniem).
+APP_STATE_FILE = Path.home() / ".cache/claude-autoshutdown/state.json"
+APP_STATE_MAX_AGE = 60.0
+POWEROFF_ACTIONS = frozenset({"shutdown", "hibernate"})
 SUBAGENT_LIST_LIMIT = 20        # ile subagentow pokazujemy w Podgladzie per sesja
 # Ponizej tego odstepu pomiar %CPU jest smieciem (dzielenie przez mala liczbe daje
 # dziesiatki procent dla spiacego procesu -> sesja na zawsze "PRACUJE").
@@ -60,6 +68,24 @@ def claude_dir() -> Path:
     if override:
         return Path(override)
     return Path(os.path.expanduser("~")) / ".claude"
+
+
+def claude_dirs() -> list[Path]:
+    """Every local Claude config dir that keeps a session registry.
+
+    The desktop app gives each signed-in account its own config dir
+    (~/.claude, ~/.claude-<account>). A monitor reading only ~/.claude sees zero
+    working sessions while another account's sessions are busy, and lets the
+    machine sleep under them. CLAUDE_CONFIG_DIR still pins one dir (tests, a
+    second install). ~/.claude is always listed, registry or not, so a missing
+    default registry is still reported by the scan and keeps the process
+    cross-check on.
+    """
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        return [claude_dir()]
+    home = Path(os.path.expanduser("~"))
+    extra = [d for d in sorted(home.glob(".claude-*")) if (d / "sessions").is_dir()]
+    return [home / ".claude", *extra]
 
 
 # --------------------------------------------------------------------------- #
@@ -94,9 +120,18 @@ class Session:
         return t("state.working") if self.working else t("state.idle")
 
     @property
+    def abandoned(self) -> bool:
+        """Otwarta tura uznana za porzucona: dluga cisza, zero subagentow (patrz is_working)."""
+        return (self.turn == TURN_OPEN and not self.working and self.active_subagents == 0
+                and self.silence >= ABANDONED_TURN_SECONDS)
+
+    @property
     def why(self) -> str:
         """Powod stanu - to trafia do kolumny w GUI."""
         if not self.working:
+            if self.abandoned:
+                return t("why.abandoned", reason=self.turn_text,
+                         duration=fmt_duration(self.silence))
             return self.turn_text or t("why.silence")
         if self.turn == TURN_OPEN:
             # Przerwana tura (np. Esc w trakcie narzedzia) zostaje OPEN na zawsze
@@ -140,6 +175,7 @@ def is_working(
     silence: float,
     quiet_seconds: float,
     active_subagents: int,
+    abandoned_after: float = ABANDONED_TURN_SECONDS,
 ) -> bool:
     """Czy sesja wciaz pracuje. Jedno miejsce z ta decyzja - reszta tylko pyta.
 
@@ -152,6 +188,13 @@ def is_working(
     sie pokrywaja, wiec CPU nie niesie informacji. Zostaje jako kolumna w GUI - do
     patrzenia, nie do decydowania.
     """
+    if (turn == TURN_OPEN and active_subagents == 0 and abandoned_after > 0
+            and silence >= abandoned_after):
+        # Porzucona tura: zaden zapis w transkrypcie ani u subagentow od abandoned_after.
+        # Bez tego przerwana tura (Esc, crash) blokowala wylaczenie na zawsze.
+        # Koszt: pojedyncze narzedzie milczace dluzej niz 2 h tez zostanie uznane za
+        # porzucone. UNKNOWN zostaje nizej i dalej blokuje zawsze.
+        return False
     if turn != TURN_CLOSED:
         # OPEN = praca trwa. UNKNOWN = nie wiemy, a niewiedza NIE jest zgoda na
         # wylaczenie: awaria odczytu, plik zablokowany przez zapis, nieznany format
@@ -390,6 +433,100 @@ class SessionScanner:
         return found
 
 
+class MultiRootScanner:
+    """One SessionScanner per Claude config dir, read as one registry.
+
+    Same surface the callers use (scan, last_error, is_default_root), so the
+    tray app and lid-guard swap it in without other changes. Without explicit
+    roots the dir list is re-read on every scan: both programs run for days and
+    an account signed in later must not stay invisible until a restart.
+    """
+
+    def __init__(self, roots: list[Path] | None = None) -> None:
+        self._fixed_roots = roots
+        self._by_root: dict[Path, SessionScanner] = {}
+        self.scanners: list[SessionScanner] = []
+        self.last_error: str = ""
+        self._refresh_roots()
+
+    def _refresh_roots(self) -> None:
+        roots = self._fixed_roots or claude_dirs()
+        # Reuse scanners by root so their CPU and turn caches survive the refresh.
+        self._by_root = {r: self._by_root.get(r) or SessionScanner(r) for r in roots}
+        self.scanners = list(self._by_root.values())
+
+    @property
+    def is_default_root(self) -> bool:
+        # The process cross-check is valid once the real ~/.claude is among the
+        # roots: pids registered under any account then count as known. A Claude
+        # process pinned to some other CLAUDE_CONFIG_DIR shows up as a stray,
+        # which blocks shutdown - the safe side.
+        return any(s.is_default_root for s in self.scanners)
+
+    def scan(self, quiet_seconds: float) -> list[Session]:
+        self._refresh_roots()
+        found: list[Session] = []
+        errors: list[str] = []
+        for scanner in self.scanners:
+            try:
+                found.extend(scanner.scan(quiet_seconds))
+            except OSError as exc:
+                # One unreadable account dir must not hide busy sessions of the
+                # others: callers treat a raised scan as zero working sessions.
+                errors.append(f"{scanner.root.name}: {exc}")
+                continue
+            if scanner.last_error:
+                errors.append(f"{scanner.root.name}: {scanner.last_error}")
+        self.last_error = "; ".join(errors)
+        found.sort(key=lambda s: (not s.working, s.name))
+        return found
+
+
+class SustainedIdle:
+    """Bezczynnosc czlowieka odporna na fantomowe wejscie.
+
+    2026-10-07: noc z 6 na 7 X - uzbrojony program nie wylaczyl laptopa, bo
+    pojedyncze, rozrzucone co 1-5 min impulsy wejscia (brak czlowieka) zerowaly
+    licznik Muttera i nigdy nie dobil do 600 s. Prawdziwa praca daje wejscie w
+    kolejnych pomiarach; pojedynczy impuls w izolacji jest ignorowany.
+
+    - aktywny pomiar = surowy idle <= odstep od poprzedniego pomiaru (+ zapas)
+    - ruch liczy sie, gdy aktywnych jest >= active_polls pomiarow z rzedu
+    - away=True (klapa zamknieta / ekran zablokowany) -> wejscie w ogole sie nie liczy
+    - nieznany pomiar (-1) zostaje -1 (blokuje, decyzja 2026-10-02)
+    """
+
+    def __init__(self, active_polls: int = 2, slack: float = 3.0) -> None:
+        self.active_polls = max(1, active_polls)
+        self.slack = slack
+        self.last_real: float | None = None
+        self.last_poll: float | None = None
+        self.streak = 0
+        self.ignored_blips = 0
+
+    def update(self, raw_idle: float, now: float, away: bool = False) -> float:
+        if raw_idle < 0:
+            self.last_poll = now
+            self.streak = 0
+            return -1.0
+        gap = (now - self.last_poll) if self.last_poll is not None else 0.0
+        self.last_poll = now
+        if self.last_real is None:
+            self.last_real = now - raw_idle
+            self.streak = 1 if raw_idle <= self.slack else 0
+            return now - self.last_real
+        if away:
+            self.streak = 0
+            return max(now - self.last_real, raw_idle)
+        active = raw_idle <= gap + self.slack
+        self.streak = self.streak + 1 if active else 0
+        if self.streak >= self.active_polls:
+            self.last_real = max(self.last_real, now - raw_idle)
+        elif active:
+            self.ignored_blips += 1
+        return max(now - self.last_real, raw_idle)
+
+
 # --------------------------------------------------------------------------- #
 # Silnik decyzyjny (czysta funkcja - latwa do przetestowania)
 # --------------------------------------------------------------------------- #
@@ -444,7 +581,7 @@ def evaluate(
     # Nie tylko OPEN: UNKNOWN tez blokuje. Wczesniej sesja z nieczytelnym ogonem
     # transkryptu przechodzila ten warunek i program raportowal "wszystkie tury
     # domkniete", chociaz nie wiedzial o niej nic.
-    unclosed = [s for s in sessions if s.turn != TURN_CLOSED]
+    unclosed = [s for s in sessions if s.turn != TURN_CLOSED and not s.abandoned]
     checks.append((
         t("check.turns_closed"),
         not unclosed,
@@ -741,11 +878,13 @@ __all__ = [
     "TURN_CLOSED",
     "TURN_OPEN",
     "TURN_UNKNOWN",
+    "MultiRootScanner",
     "Session",
     "SessionScanner",
     "Verdict",
     "classify_turn",
     "claude_dir",
+    "claude_dirs",
     "describe_event",
     "evaluate",
     "fmt_duration",
@@ -754,3 +893,37 @@ __all__ = [
     "tail_events",
     "turn_state",
 ]
+
+
+# --------------------------------------------------------------------------- #
+# Stan aplikacji dla innych programow (lid-guard)
+# --------------------------------------------------------------------------- #
+def write_app_state(*, armed: bool, action: str, dry_run: bool,
+                    path: Path | None = None, now: float | None = None) -> None:
+    """Zapisuje, czy program jest uzbrojony. Bledy zapisu ignorujemy - to tylko sygnal."""
+    target = path or APP_STATE_FILE
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"ts": time.time() if now is None else now, "pid": os.getpid(),
+                                   "armed": bool(armed), "action": str(action),
+                                   "dry_run": bool(dry_run)}), encoding="utf-8")
+        tmp.replace(target)
+    except OSError:
+        pass
+
+
+def poweroff_armed(path: Path | None = None, now: float | None = None,
+                   max_age: float = APP_STATE_MAX_AGE) -> bool:
+    """Czy autoshutdown jest uzbrojony NA PRAWDZIWE wylaczenie (nie dry run, nie lock/sleep).
+
+    Nieswiezy albo uszkodzony plik = nie (program padl albo nie dziala - nie trzymamy
+    laptopa przytomnego na podstawie starego wpisu).
+    """
+    try:
+        data = json.loads((path or APP_STATE_FILE).read_text(encoding="utf-8"))
+        age = (time.time() if now is None else now) - float(data["ts"])
+        return (0 <= age <= max_age and data.get("armed") is True
+                and data.get("dry_run") is False and data.get("action") in POWEROFF_ACTIONS)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False

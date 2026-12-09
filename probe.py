@@ -29,6 +29,11 @@ def human_idle_seconds() -> float:
     return backend.human_idle_seconds()
 
 
+def user_away() -> bool:
+    """Zamknieta klapa / zablokowany ekran = czlowieka na pewno nie ma."""
+    return backend.user_away()
+
+
 def power_action(name: str, force: bool = True) -> tuple[bool, str]:
     return backend.power_action(name, force=force)
 

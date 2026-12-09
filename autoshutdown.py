@@ -45,8 +45,9 @@ from i18n import (
     t,
 )
 from monitor import (
+    MultiRootScanner,
     Session,
-    SessionScanner,
+    SustainedIdle,
     Verdict,
     claude_processes_without_registry,
     describe_event,
@@ -54,6 +55,7 @@ from monitor import (
     fmt_duration,
     matching_guard_processes,
     tail_events,
+    write_app_state,
 )
 
 
@@ -508,13 +510,14 @@ class MonitorThread(threading.Thread):
         self.results: queue.Queue = queue.Queue()
         self._stop = threading.Event()
         self._wake = threading.Event()
-        self.scanner = SessionScanner()
+        self.scanner = MultiRootScanner()
         self.stable_polls = 0
         self.saw_any_session = False
         self.last_session_seen = 0.0
         self.last_process_scan = 0.0
         self.cached_guard_hits: list[str] | None = []
         self.cached_stray_pids: list[int] = []
+        self.idle_filter = SustainedIdle()
 
     def stop(self) -> None:
         self._stop.set()
@@ -563,7 +566,8 @@ class MonitorThread(threading.Thread):
             quiet_seconds=float(cfg["quiet_seconds"]),
             armed=self.app.armed,
             stop_file_present=stop_file_present(),
-            human_idle=probe.human_idle_seconds(),
+            human_idle=self.idle_filter.update(
+                probe.human_idle_seconds(), time.time(), away=probe.user_away()),
             require_human_idle=bool(cfg["require_human_idle"]),
             human_idle_required=float(cfg["human_idle_required"]),
             allow_zero_sessions=bool(cfg["allow_zero_sessions"]),
@@ -578,6 +582,9 @@ class MonitorThread(threading.Thread):
             unregistered_pids=self.cached_stray_pids,
         )
         self.stable_polls = verdict.stable_polls
+        # Sygnal dla lid-guard: uzbrojony = nie usypiaj przy zamknieciu klapy, daj nam wylaczyc.
+        write_app_state(armed=self.app.armed, action=str(cfg["action"]),
+                        dry_run=bool(cfg["dry_run"]))
         self.results.put(("snapshot", (sessions, verdict, self.scanner.last_error)))
 
 
@@ -1564,8 +1571,11 @@ class ClaudeAutoShutdown:
             # Zamkniecie programu w trakcie odliczania ma zostawic slad w logu.
             self.countdown.cancel(t("countdown.reason.close_app"))
         self._append_log(log_line(t("log.closing")))
+        self.armed = False  # zanim watek monitora zdazy opublikowac jeszcze "uzbrojony"
         self.closing = True
         self.monitor.stop()
+        write_app_state(armed=False, action=str(self.cfg["action"]),
+                        dry_run=bool(self.cfg["dry_run"]))
         LOCK_FILE.unlink(missing_ok=True)
         self.root.destroy()
 
