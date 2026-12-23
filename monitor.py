@@ -43,6 +43,8 @@ ABANDONED_TURN_SECONDS = 2 * 3600.0
 # ktory autoshutdown wlasnie ma wylaczyc (noc 28/29.10: uspil 4 min przed wylaczeniem).
 APP_STATE_FILE = Path.home() / ".cache/claude-autoshutdown/state.json"
 APP_STATE_MAX_AGE = 60.0
+# Republish period between polls: poll_seconds may be up to an hour, far above the max age.
+APP_STATE_HEARTBEAT = APP_STATE_MAX_AGE / 3
 POWEROFF_ACTIONS = frozenset({"shutdown", "hibernate"})
 SUBAGENT_LIST_LIMIT = 20        # ile subagentow pokazujemy w Podgladzie per sesja
 # Ponizej tego odstepu pomiar %CPU jest smieciem (dzielenie przez mala liczbe daje

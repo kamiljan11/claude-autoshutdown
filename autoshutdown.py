@@ -45,6 +45,7 @@ from i18n import (
     t,
 )
 from monitor import (
+    APP_STATE_HEARTBEAT,
     MultiRootScanner,
     Session,
     SustainedIdle,
@@ -531,8 +532,10 @@ class MonitorThread(threading.Thread):
 
     def run(self) -> None:
         while not self._stop.is_set():
+            scanned = False
             try:
                 self._one_cycle()
+                scanned = True
             except Exception:  # noqa: BLE001 - watek pilnujacy nie moze umrzec po cichu
                 self.results.put(("error", traceback.format_exc()))
             # Konwersja MUSI byc odporna: "poll_seconds": "co 10 s" w recznie
@@ -541,8 +544,26 @@ class MonitorThread(threading.Thread):
                 delay = max(2, int(float(self.app.cfg["poll_seconds"])))
             except (TypeError, ValueError):
                 delay = int(DEFAULT_CONFIG["poll_seconds"])
-            self._wake.wait(timeout=delay)
+            self._wait_for_next_poll(delay, heartbeat=scanned)
             self._wake.clear()
+
+    def _wait_for_next_poll(self, delay: float, *, heartbeat: bool) -> None:
+        """Sleep until the next poll, keeping the lid-guard state fresh meanwhile.
+
+        No heartbeat after a failed scan: a broken monitor must go stale.
+        """
+        deadline = time.monotonic() + delay
+        while not self._stop.is_set():
+            left = deadline - time.monotonic()
+            if left <= 0 or self._wake.wait(timeout=min(left, APP_STATE_HEARTBEAT)):
+                return
+            if heartbeat and time.monotonic() < deadline:
+                self._publish_state()
+
+    def _publish_state(self) -> None:
+        cfg = self.app.cfg
+        write_app_state(armed=self.app.armed, action=str(cfg["action"]),
+                        dry_run=bool(cfg["dry_run"]))
 
     def _one_cycle(self) -> None:
         cfg = self.app.cfg
@@ -583,8 +604,7 @@ class MonitorThread(threading.Thread):
         )
         self.stable_polls = verdict.stable_polls
         # Sygnal dla lid-guard: uzbrojony = nie usypiaj przy zamknieciu klapy, daj nam wylaczyc.
-        write_app_state(armed=self.app.armed, action=str(cfg["action"]),
-                        dry_run=bool(cfg["dry_run"]))
+        self._publish_state()
         self.results.put(("snapshot", (sessions, verdict, self.scanner.last_error)))
 
 
