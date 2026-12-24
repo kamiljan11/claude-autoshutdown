@@ -124,10 +124,10 @@ ASSISTANT_TOOL = {"type": "assistant", "message": {"stop_reason": "tool_use",
                                                                 "name": "Bash"}]}}
 ASSISTANT_DONE = {"type": "assistant", "message": {"stop_reason": "end_turn",
                                                    "content": [{"type": "text",
-                                                                "text": "gotowe"}]}}
+                                                                "text": "done"}]}}
 USER_TOOL_RESULT = {"type": "user", "message": {"content": [{"type": "tool_result"}]}}
 COMPACT = {"type": "user", "isCompactSummary": True,
-           "message": {"content": "streszczenie rozmowy"}}
+           "message": {"content": "conversation summary"}}
 NOISE = {"type": "attachment"}
 
 BASE = {
@@ -153,16 +153,16 @@ def check(scanner: SessionScanner, expect_shutdown: bool, label: str, **extra) -
     verdict = evaluate(sessions, stable_polls=0, **args)
     got = verdict.ok
     ok = got == expect_shutdown
-    say(f"  {'ZDANY ' if ok else 'OBLANY'} {label}")
-    say(f"          sesji: {len(sessions)}  werdykt: "
-        f"{'WYLACZ' if got else 'CZEKAJ'}  (oczekiwano: "
-        f"{'WYLACZ' if expect_shutdown else 'CZEKAJ'})")
+    say(f"  {'PASS' if ok else 'FAIL'} {label}")
+    say(f"          sessions: {len(sessions)}  verdict: "
+        f"{'SHUT DOWN' if got else 'WAIT'}  (expected: "
+        f"{'SHUT DOWN' if expect_shutdown else 'WAIT'})")
     for session in sessions:
         say(f"          - {session.name:14} {session.state:10} "
-            f"cisza {fmt_duration(session.silence):8} tura={session.turn:8} {session.why}")
+            f"quiet {fmt_duration(session.silence):8} turn={session.turn:8} {session.why}")
     if not got:
         for blocker in verdict.blockers:
-            say(f"          blokuje: {blocker[:110]}")
+            say(f"          blocked by: {blocker[:110]}")
     return ok
 
 
@@ -170,89 +170,89 @@ def headless_chain(env: FakeEnvironment) -> list[bool]:
     scanner = SessionScanner(root=env.claude)
     results: list[bool] = []
 
-    say("ETAP 1: jedna sesja, otwarta tura (narzedzie w toku)")
+    say("STAGE 1: one session, open turn (tool running)")
     sid_a = "aaaaaaaa-0000-0000-0000-00000000000a"
-    pid_a = env.spawn_session("test-pracuje", sid_a)
+    pid_a = env.spawn_session("test-working", sid_a)
     env.write_transcript(sid_a, [ASSISTANT_DONE, USER_TOOL_RESULT, ASSISTANT_TOOL],
                          age_seconds=1200)
     results.append(check(scanner, expect_shutdown=False,
-                         label="otwarta tura blokuje mimo 20 min ciszy"))
+                         label="an open turn blocks despite 20 min of silence"))
     say()
 
-    say("ETAP 2: ta sama sesja w trakcie kompaktowania kontekstu")
+    say("STAGE 2: the same session while compacting its context")
     env.write_transcript(sid_a, [ASSISTANT_DONE, COMPACT], age_seconds=2400)
     results.append(check(scanner, expect_shutdown=False,
-                         label="kompaktowanie blokuje mimo 40 min ciszy"))
+                         label="compaction blocks despite 40 min of silence"))
     say()
 
-    say("ETAP 3: druga sesja dochodzi i pracuje, pierwsza skonczyla")
+    say("STAGE 3: a second session is working, the first has finished")
     env.write_transcript(sid_a, [ASSISTANT_TOOL, USER_TOOL_RESULT, ASSISTANT_DONE, NOISE],
                          age_seconds=1800)
     sid_b = "bbbbbbbb-0000-0000-0000-00000000000b"
-    pid_b = env.spawn_session("test-druga", sid_b)
+    pid_b = env.spawn_session("test-second", sid_b)
     env.write_transcript(sid_b, [ASSISTANT_TOOL], age_seconds=900)
     results.append(check(scanner, expect_shutdown=False,
-                         label="jedna pracujaca sesja wystarczy, zeby czekac"))
+                         label="one working session is enough to wait"))
     say()
 
-    say("ETAP 4: obie tury domkniete, cisza dluzsza niz prog")
+    say("STAGE 4: both turns closed, quiet longer than the threshold")
     env.write_transcript(sid_b, [ASSISTANT_TOOL, USER_TOOL_RESULT, ASSISTANT_DONE],
                          age_seconds=1500)
     results.append(check(scanner, expect_shutdown=True,
-                         label="wszystko skonczone -> wolno wylaczyc"))
+                         label="everything finished -> shutdown allowed"))
     say()
 
-    say("ETAP 5: proces sesji ubity, plik sesji zostaje jako smiec")
+    say("STAGE 5: session process killed, its file stays behind")
     env.kill(pid_b)
     time.sleep(1.0)
     sessions = scanner.scan(quiet_seconds=300.0)
     stale_gone = all(s.pid != pid_b for s in sessions)
-    say(f"  {'ZDANY ' if stale_gone else 'OBLANY'} martwy PID {pid_b} odrzucony "
-        f"(widoczne sesje: {[s.pid for s in sessions]})")
+    say(f"  {'PASS' if stale_gone else 'FAIL'} dead PID {pid_b} rejected "
+        f"(visible sessions: {[s.pid for s in sessions]})")
     results.append(stale_gone)
     say()
 
-    say(f"ETAP 5b: kontrola - zywa sesja {pid_a} nadal widoczna")
+    say(f"STAGE 5b: the live session {pid_a} is still visible")
     alive_ok = any(s.pid == pid_a for s in sessions)
-    say(f"  {'ZDANY ' if alive_ok else 'OBLANY'} zywa sesja nie zniknela")
+    say(f"  {'PASS' if alive_ok else 'FAIL'} the live session did not disappear")
     results.append(alive_ok)
     say()
 
-    say("ETAP 6: rekord wyniku narzedzia WIEKSZY niz okno odczytu transkryptu")
-    say("        (w zywych transkryptach 494 takich rekordow, najwiekszy 5,1 MB)")
+    say("STAGE 6: a tool result record LARGER than the transcript read window")
+    say("        (real transcripts held 494 such records, the largest 5.1 MB)")
     huge = {"type": "user", "message": {"content": [{"type": "tool_result",
                                                      "text": "x" * 400_000}]}}
     env.write_transcript(sid_a, [ASSISTANT_DONE, huge], age_seconds=1800)
     results.append(check(scanner, expect_shutdown=False,
-                         label="gigantyczny rekord nie moze dac 'nie wiem' = 'skonczone'"))
+                         label="a huge record must not turn 'unknown' into 'finished'"))
     say()
 
-    say("ETAP 7: nieznany typ rekordu po otwartej turze")
+    say("STAGE 7: an unknown record type after an open turn")
     env.write_transcript(sid_a, [ASSISTANT_TOOL, {"type": "typ-z-przyszlosci"}],
                          age_seconds=1800)
     results.append(check(scanner, expect_shutdown=False,
-                         label="nowy typ rekordu nie kasuje otwartej tury"))
+                         label="a new record type does not close the open turn"))
     say()
 
-    say("ETAP 8: awaria skanera (znika katalog sessions)")
+    say("STAGE 8: scanner failure (the sessions folder disappears)")
     env.write_transcript(sid_a, [ASSISTANT_TOOL, USER_TOOL_RESULT, ASSISTANT_DONE],
                          age_seconds=1800)
     results.append(check(scanner, expect_shutdown=False,
-                         label="blad skanera blokuje, zamiast udawac 'zero sesji'",
-                         scan_error="brak katalogu sessions"))
+                         label="a scanner error blocks instead of reading as 'no sessions'",
+                         scan_error="sessions folder not found"))
     say()
 
-    say("ETAP 9: proces sesji zyje, ale nie ma go w rejestrze")
+    say("STAGE 9: a session process is alive but not in the registry")
     results.append(check(scanner, expect_shutdown=False,
-                         label="niewidzialna sesja blokuje wylaczenie",
+                         label="an invisible session blocks shutdown",
                          unregistered_pids=[99999]))
     say()
 
-    say("ETAP 10: wszystkie sesje zniknely przed chwila")
+    say("STAGE 10: all sessions disappeared just now")
     results.append(_check_no_sessions(expect=False, since=5.0))
     say()
 
-    say("ETAP 11: sesje zniknely dawno")
+    say("STAGE 11: the sessions disappeared long ago")
     results.append(_check_no_sessions(expect=True, since=999.0))
     return results
 
@@ -262,12 +262,12 @@ def _check_no_sessions(expect: bool, since: float) -> bool:
     verdict = evaluate([], stable_polls=0, **{**BASE, "scan_error": "",
                                               "seconds_since_last_session": since})
     ok = verdict.ok == expect
-    say(f"  {'ZDANY ' if ok else 'OBLANY'} zero sesji, ostatnia {fmt_duration(since)} temu "
-        f"-> {'WYLACZ' if verdict.ok else 'CZEKAJ'} (oczekiwano "
-        f"{'WYLACZ' if expect else 'CZEKAJ'})")
+    say(f"  {'PASS' if ok else 'FAIL'} no sessions, the last one {fmt_duration(since)} ago "
+        f"-> {'SHUT DOWN' if verdict.ok else 'WAIT'} (expected "
+        f"{'SHUT DOWN' if expect else 'WAIT'})")
     if not verdict.ok:
         for blocker in verdict.blockers:
-            say(f"          blokuje: {blocker[:110]}")
+            say(f"          blocked by: {blocker[:110]}")
     return ok
 
 
@@ -297,27 +297,27 @@ def gui_chain(env: FakeEnvironment) -> bool:
              "CLAUDE_AUTOSHUTDOWN_AUTOARM": "1"},
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
-        say("  GUI wystartowalo, sesja PRACUJE - czekam 8 s, akcja NIE moze odpalic")
+        say("  GUI started, session WORKING - waiting 8 s, the action must NOT run")
         time.sleep(8)
         gui_log = (home / "autoshutdown.log").read_text(encoding="utf-8")
         if "countdown" in gui_log or "ACTION" in gui_log:
-            say("  OBLANY GUI zaczelo odliczac mimo pracujacej sesji")
+            say("  FAIL  the GUI started a countdown while a session was working")
             return False
-        say("  ZDANY  brak odliczania przy pracujacej sesji")
+        say("  PASS  no countdown while a session is working")
 
-        say("  domykam ture i cofam mtime o 5 min - teraz akcja MUSI odpalic")
+        say("  closing the turn and ageing the file by 5 min - now the action MUST run")
         env.write_transcript(sid, [ASSISTANT_TOOL, USER_TOOL_RESULT, ASSISTANT_DONE],
                              age_seconds=300)
         deadline = time.time() + 45
         while time.time() < deadline:
             gui_log = (home / "autoshutdown.log").read_text(encoding="utf-8")
             if "ACTION EXECUTED" in gui_log:
-                say("  ZDANY  pelny lancuch przeszedl do wykonania akcji")
+                say("  PASS  the whole chain reached the action")
                 for line in gui_log.splitlines():
                     say(f"          | {line}")
                 return True
             time.sleep(1)
-        say("  OBLANY akcja nie odpalila w 45 s")
+        say("  FAIL  the action did not run within 45 s")
         for line in gui_log.splitlines():
             say(f"          | {line}")
         return False
@@ -331,18 +331,18 @@ def gui_chain(env: FakeEnvironment) -> bool:
 
 def main() -> int:
     say("=" * 78)
-    say("TEST KONCOWY Claude AutoShutdown")
+    say("Claude AutoShutdown end-to-end run")
     say(f"Python {sys.version.split()[0]} | {datetime.now(UTC).astimezone():%Y-%m-%d %H:%M:%S}")
     say("=" * 78)
     say()
 
     env = FakeEnvironment()
-    say(f"Sztuczne srodowisko: {env.claude}")
+    say(f"Made-up environment: {env.claude}")
     say()
     try:
         results = headless_chain(env)
         say("=" * 78)
-        say("ETAP 12: GUI end-to-end (tryb bojowy, akcja 'nothing')")
+        say("STAGE 12: GUI end to end (live mode, action 'nothing')")
         results.append(gui_chain(env))
     finally:
         env.cleanup()
@@ -350,10 +350,10 @@ def main() -> int:
     passed = sum(1 for r in results if r)
     say()
     say("=" * 78)
-    say(f"WYNIK: {passed}/{len(results)} etapow zdanych")
+    say(f"RESULT: {passed}/{len(results)} stages passed")
     say("=" * 78)
     REPORT.write_text("\n".join(report_lines) + "\n", encoding="utf-8")
-    print(f"\nRaport: {REPORT}")
+    print(f"\nReport: {REPORT}")
     return 0 if passed == len(results) else 1
 
 
