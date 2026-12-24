@@ -58,6 +58,21 @@ jobs:
             test ! -e "$f/claude-autoshutdown.desktop"
           done
 
+  # The README is the script: the blocks marked "<!-- ci: readme-linux -->" run word for word on a
+  # clean Ubuntu 24.04, with only the clone address replaced by this checkout.
+  readme-linux:
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    timeout-minutes: 15
+    steps:
+      - name: Tools the runner needs before any checkout
+        run: apt-get update -qq && apt-get install -y -qq sudo git ca-certificates >/dev/null
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+      - name: Run the README
+        run: |
+          git config --global --add safe.directory '*'
+          bash tools/readme_ci.sh "$GITHUB_WORKSPACE"
+
   build-exe:
     needs: test
     runs-on: windows-latest

@@ -1,23 +1,65 @@
 # Claude AutoShutdown — shut down Windows or Linux only after every Claude Code session has really finished
 
-Leave your AI agents running overnight and let the machine turn itself off — but only once
-**every** Claude Code / Cowork session, including its subagents, has genuinely stopped working.
-
-A small desktop app for **Windows and Linux** (Python + Tkinter, **no third-party runtime dependencies**) that
-watches Claude Code sessions and triggers shutdown, hibernate, sleep or lock when they are all
-idle. Built for unattended overnight agent runs.
-
-[![Python](https://img.shields.io/badge/python-3.14-blue)](https://www.python.org/)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey)](#requirements)
-[![Tests](https://img.shields.io/badge/tests-202%20collected-brightgreen)](#tests)
-[![Dependencies](https://img.shields.io/badge/runtime%20deps-none-brightgreen)](#requirements)
-[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+A small desktop app for people who leave Claude Code (or Cowork) agents working and walk away: it
+turns the computer off, or locks it, hibernates or puts it to sleep, only once **every** session and
+subagent has stopped working. Python + Tkinter, no third-party packages at runtime.
 
 ![Claude AutoShutdown monitoring live Claude Code sessions](docs/monitor.png)
 
-UI in **English and Polish**. It follows your Windows display language by default and has a
-one-click switch in the header (`PL` / `EN`). Adding another language is one dictionary in
-[`i18n.py`](i18n.py).
+**It starts disarmed and in dry-run mode: nothing is switched off until you change both.**
+
+Ubuntu / Debian:
+
+<!-- ci: readme-linux -->
+```bash
+sudo apt-get update
+sudo apt-get install -y git python3 python3-tk
+git clone https://github.com/kamiljan11/claude-autoshutdown.git ~/src/claude-autoshutdown
+cd ~/src/claude-autoshutdown
+./install-linux.sh
+```
+
+Then open **Claude AutoShutdown** from the app menu (or run `python3 autoshutdown.py`). Within a
+minute you see the list of your running Claude Code sessions, each marked WORKING or IDLE, and the
+checklist of everything that still blocks the action. Windows: [Install](#install).
+
+[![Python](https://img.shields.io/badge/python-3.12%2B-blue)](#requirements)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey)](#requirements)
+[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
+UI in **English and Polish** (the `PL` / `EN` button in the header). Code comments are mostly Polish.
+Adding another language is one dictionary in [`i18n.py`](i18n.py).
+
+## Read this before the first start
+
+**How to stop it, at any moment:**
+
+- during the countdown: **CANCEL**, `Esc`, or close the countdown window;
+- any time: **DISARM**, or close the program;
+- without touching the program: create a file named `STOP` in the program folder
+  (Linux `touch STOP`, Windows PowerShell `New-Item STOP`, `cmd` `type nul > STOP`).
+
+**What it costs when you let it act:** the default action is *shut down*, and on Windows it closes
+programs by force (`/f`), so unsaved work in other programs is lost ("Force close apps" in Settings).
+To act for real you have to untick **Dry run** in Settings and click **ARM**.
+
+**Try it without risk:** leave Dry run ticked; at the end of the countdown it only writes a log line.
+To see the whole chain on made-up sessions, without Claude Code and without your own projects:
+
+<!-- ci: readme-linux -->
+```bash
+python3 ultimate_test.py
+```
+
+It builds a temporary fake `~/.claude`, starts stand-in processes, and runs the program through 13
+stages in under a minute. In the last stage a window opens and arms itself with the action set to
+*do nothing*. Nothing on your computer is switched off. Expected end of the output:
+
+```
+[..] PASS  the whole chain reached the action
+[..]           | [..] ACTION EXECUTED: Do nothing (log only) - nothing executed
+[..] RESULT: 13/13 stages passed
+```
 
 ---
 
@@ -177,65 +219,111 @@ The program must turn the machine off with nobody at the keyboard, so no step ma
 
 | | |
 |---|---|
-| **OS** | **Windows** — Win32 APIs via `ctypes` (process times, `GetLastInputInfo`, token privileges), `shutdown.exe`, `tasklist`, a `.vbs` launcher. **Linux** (systemd) — `/proc`, `systemctl` / `loginctl` through logind, idle time from GNOME Mutter (Wayland and X11) or `xprintidle`. Verified on Ubuntu 26.04 GNOME Wayland. macOS is not supported. |
-| **Python** | **3.14** (developed on 3.14.2 / 3.14.3, CI runs 3.14). Uses `datetime.UTC` (3.11+) and `X \| Y` unions; earlier 3.x versions are untested. Tkinter ships with the python.org installer. |
-| **Dependencies** | None at runtime — standard library only. `pytest` and `ruff` only for the test suite. |
-| **Claude Code** | Reads state from `~/.claude` (override with `CLAUDE_CONFIG_DIR`). Developed against Claude Code **2.1.24x–2.1.26x**; the session-registry and transcript formats are internal and undocumented, so a future Claude Code release could change them. If that happens the tool fails **closed** — unknown formats block shutdown, they never permit it. |
-| **Session types** | Verified with sessions from the Claude desktop app (Cowork) **and** from the npm-installed CLI: a `claude -p` run from a terminal wrote its `sessions/<PID>.json` within 8 s of starting and removed it on exit, and its `claude.exe` lives under a `claude-code\` path, so the process cross-check applies to both. |
-
-Fresh-machine proof: the CI workflow installs and runs everything on a clean `windows-latest`
-runner with nothing but Python — lint, unit tests and the 13-stage end-to-end run — and does the
-same on a clean `ubuntu-latest` runner (GUI stage under Xvfb).
+| **OS** | **Windows**, or **Linux with systemd**. Linux was used on Ubuntu 26.04 (GNOME, Wayland); the install commands above are run on a clean Ubuntu 24.04 container. Fedora, Arch and other desktops than GNOME are untried. macOS is not supported. |
+| **Python** | **3.12 or newer**, with Tkinter. Tested: 3.12 (Ubuntu 24.04) and 3.14 (CI, Windows and Ubuntu). |
+| **Packages** | None at runtime. `pytest` and `ruff` only for the tests. |
+| **Claude Code** | Reads `~/.claude` and `~/.claude-*` (or only `CLAUDE_CONFIG_DIR` when set). Developed against Claude Code **2.1.24x–2.1.26x**. The session files are internal and undocumented, so a future release could change them; unknown formats block shutdown, they never permit it. |
+| **Rights** | A normal user account. No administrator, no `sudo` at runtime. |
 
 ## Install
 
-**Option A — standalone `.exe` (no Python needed).** Download `ClaudeAutoShutdown.exe` from
-the [Releases](https://github.com/kamiljan11/claude-autoshutdown/releases) page and run it.
-It keeps `config.json`, the log and the `STOP` file next to itself, so put it in a folder of
-its own. The binary is **not code-signed**, so Windows SmartScreen will warn on first run:
-"More info" → "Run anyway". You can build it yourself with `python build_exe.py`
-(PyInstaller, listed as the `build` extra in `pyproject.toml`), and the CI workflow builds it
-on every push as a downloadable artifact so you can compare.
+### Windows
 
-**Option B — from source.**
+The commands in this part were checked against the documentation of Python and PowerShell, **not run
+on a Windows computer for this README**. CI runs the tests and builds the `.exe` on Windows.
 
-```bash
+1. Install [Python](https://www.python.org/downloads/) (the Python install manager gives you
+   `python` and `pythonw`) and [Git](https://git-scm.com/downloads/win).
+2. In PowerShell:
+
+```powershell
 git clone https://github.com/kamiljan11/claude-autoshutdown.git
 cd claude-autoshutdown
-python -m pytest -q          # optional: unit tests
+python -c "import tkinter"      # no output = Tkinter is there
+python ultimate_test.py         # optional: the no-risk run described above
+pythonw autoshutdown.py         # start, without a console window
 ```
 
-Start it with **`Claude AutoShutdown.vbs`** (no console window), or
-`Uruchom z konsola (diagnostyka).bat` when you want to see tracebacks.
+You can also double-click `Claude AutoShutdown.vbs`. VBScript is deprecated: Microsoft has announced
+that Windows releases from 2027 ship it switched off, and then `pythonw autoshutdown.py` is the way
+to start it. `Uruchom z konsola (diagnostyka).bat` starts it with a console that shows errors.
 
-**Autostart:** put a shortcut to the `.vbs` in your Startup folder:
+**Start at login** (starts disarmed): run in the program folder
 
 ```powershell
 $s = (New-Object -ComObject WScript.Shell).CreateShortcut(
   (Join-Path ([Environment]::GetFolderPath('Startup')) 'Claude AutoShutdown.lnk'))
-$s.TargetPath = 'wscript.exe'
-$s.Arguments  = '"C:\path\to\claude-autoshutdown\Claude AutoShutdown.vbs"'
+$s.TargetPath = (Get-Command pythonw).Source
+$s.Arguments  = "`"$PWD\autoshutdown.py`""
 $s.Save()
 ```
 
-**Option C — Linux (systemd: Ubuntu, Fedora, Debian, Arch…).**
+**Without Python:** `ClaudeAutoShutdown.exe` on the
+[Releases](https://github.com/kamiljan11/claude-autoshutdown/releases) page is **version 1.1.0 (6
+September 2026), older than this code**: it lacks later safety changes (for example, unknown user
+idle time now blocks the action) and Linux support. It is not code-signed, so SmartScreen warns
+("More info" → "Run anyway"). Prefer the source, or build your own: `pip install pyinstaller`, then
+`python build_exe.py`.
+
+### Linux
+
+The block at the top is the whole installation. On Fedora the packages are `git python3-tkinter`
+(untried). Options:
 
 ```bash
-git clone https://github.com/kamiljan11/claude-autoshutdown.git ~/src/claude-autoshutdown
-cd ~/src/claude-autoshutdown
-./install-linux.sh              # app-menu entry + desktop shortcut
-./install-linux.sh --autostart  # optional: also start at login (it starts DISARMED)
+./install-linux.sh --autostart  # also start at login (it starts DISARMED)
+./install-linux.sh --uninstall  # remove the shortcuts
 ```
 
-Needs `python3` ≥ 3.14 with Tkinter (`sudo apt install python3-tk` if missing). No `sudo` at
-runtime: shutdown, suspend and lock go through logind, which lets the logged-in user do them
-without a password. On a HiDPI screen the window size comes from `Xft.dpi` (`xrdb`, package
-`x11-xserver-utils`), falling back to `~/.config/monitors.xml`; the chosen scale and its source
-are written to the log; `CLAUDE_AUTOSHUTDOWN_SCALE=2` forces a scale. `./install-linux.sh --uninstall` removes the shortcuts. Everything else
-works as on Windows — same UI, same config, same safety gates.
+Shutdown, suspend and lock go through logind, which lets the logged-in user do them without a
+password. On a HiDPI screen the window size comes from `Xft.dpi` (`xrdb`, package
+`x11-xserver-utils`), falling back to `~/.config/monitors.xml`; `CLAUDE_AUTOSHUTDOWN_SCALE=2` forces it.
 
-It starts **disarmed and in dry-run mode**. To make it actually shut down, untick "Dry run" in
-Settings and click ARM. To skip the click after every reboot, tick "Arm automatically at start".
+## First run
+
+The window shows **DISARMED**, and the Log tab starts like this:
+
+```
+[..] Program started (DISARMED, dry run, action: Shut down the computer, quiet 300s, user idle 600s)
+[..] Screen scale 1 (source: ...)
+```
+
+With Claude Code running, its sessions appear within 10 seconds. If Claude Code has never run on
+this computer, the log says `Scanner warning: .claude: folder not found: .../sessions` and nothing
+can be shut down, which is intended.
+
+## Update and remove
+
+- Update: `git pull --ff-only` in the program folder, then restart the program.
+- Remove on Linux: `./install-linux.sh --uninstall`, delete the program folder and
+  `~/.cache/claude-autoshutdown`.
+- Remove on Windows: delete `Claude AutoShutdown.lnk` from the Startup folder (`shell:startup`), the
+  program folder and `%USERPROFILE%\.cache\claude-autoshutdown`.
+
+## What it reads, keeps and sends
+
+- **Reads:** Claude Code session files and transcripts, and the list of running processes. The
+  Preview tab shows transcript text on screen.
+- **Keeps,** in the program folder: `config.json`, `autoshutdown.log` (and `.log.1`; it contains
+  session and folder names), `crash.log`, `instance.lock`, your `STOP` file, and
+  `ultimate_test_report.log` after the test run. Outside it: `~/.cache/claude-autoshutdown/state.json`
+  (armed or not, for other programs to read).
+- **Sends:** nothing. The program has no network code.
+
+## If something goes wrong
+
+| You see | Way out |
+|---|---|
+| `git: command not found` | Install Git (the first two commands above). |
+| `python3 not found` or `Tkinter is missing` from the installer | `sudo apt install python3 python3-tk` |
+| `python: command not found` on Linux | The command is `python3`. |
+| `Python 3.12 or newer is needed` | Your distribution is too old for this program; install a newer Python or distribution. |
+| `Scanner warning: ... folder not found` | Claude Code has not run under this user. Start it once, or set `CLAUDE_CONFIG_DIR`. |
+| Arming is refused | The dialog says why: the system does not allow the chosen action, or it cannot measure your idle time (install `xprintidle`, or untick "Require user to be idle" knowing what that means). |
+
+**Report a problem:** open an [issue](https://github.com/kamiljan11/claude-autoshutdown/issues) with
+your system, Python version and the last lines of `autoshutdown.log` (check them for private folder
+names first), or write to hello@kamiljan.com.
 
 ## Configuration
 
@@ -259,9 +347,12 @@ The state directory (config, log, `STOP` file) can be moved with `CLAUDE_AUTOSHU
 
 ## Tests
 
+On Ubuntu: `sudo apt install python3-pytest` first. On Windows: `pip install pytest`, and `python`
+instead of `python3`.
+
 ```bash
-python -m pytest -q      # unit tests
-python ultimate_test.py  # 13-stage end-to-end run
+python3 -m pytest -q      # unit tests
+python3 ultimate_test.py  # 13-stage end-to-end run
 ```
 
 `ultimate_test.py` builds a **synthetic** `~/.claude` in a temp directory, spawns real processes

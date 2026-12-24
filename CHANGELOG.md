@@ -6,6 +6,9 @@ this file starts at the point it was introduced, so earlier history lives in the
 ## [Unreleased]
 
 ### Added
+- README for a first-time user (how to stop, how to try without risk, install, removal, errors); CI job `readme-linux` runs its marked blocks on a clean Ubuntu 24.04.
+- Python 3.12 is supported (was 3.14); `install-linux.sh` refuses an older one with a message.
+- Installer, `.vbs` launcher and end-to-end run speak English.
 - `pg-review` CI workflow (`.github/workflows/pg-review.yml`): every pull request gets a read-only Claude review on a fresh GitHub runner; a green `pg-review` check counts as review evidence for auto-merge. Runs on the `CLAUDE_CODE_OAUTH_TOKEN` subscription secret; without the secret or on an infrastructure error the check is skipped, not red. It is not a required status check.
 - **Linux support** (systemd; verified on Ubuntu 26.04 GNOME Wayland): `linuxprobe.py` backend
   (`/proc`, logind power actions without `sudo`, idle time from GNOME Mutter or `xprintidle`),

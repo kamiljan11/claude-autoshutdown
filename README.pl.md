@@ -4,6 +4,25 @@ Wyłącza komputer dopiero wtedy, gdy **wszystkie** sesje Claude Code / Cowork �
 razem z subagentami — faktycznie skończą pracę. Idziesz spać, agenci robią swoje,
 maszyna gaśnie sama.
 
+## Przed pierwszym uruchomieniem
+
+Program startuje **rozbrojony i w trybie prób**: niczego nie wyłączy, dopóki nie zmienisz obu.
+
+- **Zatrzymanie:** ANULUJ lub `Esc` w trakcie odliczania, przycisk rozbrojenia, zamknięcie programu
+  albo plik `STOP` w katalogu programu (Linux `touch STOP`, PowerShell `New-Item STOP`,
+  `cmd` `type nul > STOP`).
+- **Próba bez ryzyka:** `python3 ultimate_test.py` (Windows: `python`) przechodzi 13 etapów na
+  zmyślonych sesjach, z akcją „nic nie rób”.
+- **Wymagania:** Python 3.12 lub nowszy z Tkinterem, Git. Ubuntu/Debian:
+  `sudo apt-get install -y git python3 python3-tk`.
+- **Aktualizacja:** `git pull --ff-only`. **Usunięcie:** `./install-linux.sh --uninstall`, katalog
+  programu i `~/.cache/claude-autoshutdown`. **Do internetu:** nic nie wysyła.
+- **Zgłoszenia:** [issues](https://github.com/kamiljan11/claude-autoshutdown/issues) albo
+  hello@kamiljan.com. Pełniejsza instrukcja: [README.md](README.md) (po angielsku).
+- `ClaudeAutoShutdown.exe` ze strony Releases to wersja 1.1.0, starsza niż ten kod.
+
+---
+
 ## Po co to istnieje
 
 Claude Code nie ma wbudowanego „wyłącz komputer, jak skończysz". Odpalasz długie zadanie —
@@ -120,7 +139,9 @@ z pliku (tolerancja 1 s). To chroni przed recyklingiem PID przez Windows.
 5. Wymóg bezczynności użytkownika (domyślnie 10 min bez ruchu myszy).
 6. **Plik `STOP`** w katalogu programu blokuje akcję niezależnie od wszystkiego:
    ```bash
-   type nul > "STOP"
+   type nul > STOP        # cmd
+   New-Item STOP          # PowerShell
+   touch STOP             # Linux
    ```
 7. Procesy-strażnicy — dopóki żyje proces pasujący do wzorca (np. `ffmpeg`),
    nic się nie wyłącza.
@@ -207,7 +228,7 @@ włączony komputer bez śladu dlaczego.
 python -m pytest -q
 ```
 
-116 testów: logika decyzyjna, wykrywanie stanu tury, akcje zasilania, uprawnienia, blokada instancji i konfiguracja.
+Testy jednostkowe: logika decyzyjna, wykrywanie stanu tury, akcje zasilania, uprawnienia, blokada instancji i konfiguracja.
 
 ```bash
 python ultimate_test.py

@@ -335,7 +335,7 @@ class SessionScanner:
     def scan(self, quiet_seconds: float) -> list[Session]:
         self.last_error = ""
         if not self.sessions_dir.is_dir():
-            self.last_error = f"brak katalogu {self.sessions_dir}"
+            self.last_error = f"folder not found: {self.sessions_dir}"
             return []
 
         now = time.time()

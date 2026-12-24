@@ -3,7 +3,7 @@ name = "claude-autoshutdown"
 version = "1.2.0"
 description = "Shut down Windows or Linux only after every Claude Code session and subagent has really finished"
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = ">=3.12"
 license = { file = "LICENSE" }
 keywords = [
     "claude-code", "anthropic", "ai-agents", "automation", "windows", "linux",

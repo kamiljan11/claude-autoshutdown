@@ -25,7 +25,7 @@ shutting down defeats the entire point of the tool. There is no "roughly right" 
 | `Claude AutoShutdown.vbs` | Windows launcher that starts the app without a console window | — |
 | `install-linux.sh` | Linux: writes `.desktop` shortcuts (app menu, desktop, optional autostart) | — |
 
-Runtime dependencies: **none**. Python 3.14 standard library plus `ctypes`. PyInstaller is a
+Runtime dependencies: **none**. Python 3.12+ standard library plus `ctypes`. PyInstaller is a
 build-time tool, not a runtime dependency, and Tkinter ships with CPython on Windows.
 
 ## Where the truth about a session comes from
