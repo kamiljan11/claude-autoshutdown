@@ -598,3 +598,217 @@ def test_resolve_language(setting, expected):
 def test_nieznany_klucz_nie_jest_pustym_napisem():
     """Literowka w kluczu ma byc WIDOCZNA (sam klucz), nie cichym pustym labelem."""
     assert t("no.such.key") == "no.such.key"
+
+
+# --- SustainedIdle: fantomowe wejscie (incydent 2026-10-07) -------------------
+def test_sustained_idle_ignores_isolated_blips():
+    from monitor import SustainedIdle
+    f = SustainedIdle()
+    now = 0.0
+    f.update(10_000.0, now)
+    out = 0.0
+    # 15 min, co 10 s; co ~2 min pojedynczy impuls (raw idle 1 s)
+    for k in range(1, 91):
+        now += 10
+        raw = 1.0 if k % 12 == 0 else min(now, 10_000.0)
+        out = f.update(raw, now)
+    assert out >= 600
+
+
+def test_sustained_idle_counts_real_activity():
+    from monitor import SustainedIdle
+    f = SustainedIdle()
+    now = 0.0
+    out = f.update(5000.0, now)
+    for _ in range(3):
+        now += 10
+        out = f.update(2.0, now)
+    assert out < 15
+
+
+def test_sustained_idle_away_ignores_input():
+    from monitor import SustainedIdle
+    f = SustainedIdle()
+    out = f.update(700.0, 0.0)
+    for k in range(1, 6):
+        out = f.update(1.0, k * 10.0, away=True)
+    assert out >= 700
+
+
+def test_sustained_idle_unknown_blocks():
+    from monitor import SustainedIdle
+    assert SustainedIdle().update(-1.0, 0.0) == -1.0
+
+
+# --------------------------------------------------------------------------- #
+# Porzucona tura (2026-11-01: noce 12.10 i 21/22.10 blokowane 8 h przez przerwana ture)
+# --------------------------------------------------------------------------- #
+from monitor import ABANDONED_TURN_SECONDS, poweroff_armed, write_app_state
+
+
+def test_otwarta_tura_po_limicie_ciszy_jest_porzucona():
+    assert is_working(**{**IDLE, "turn": TURN_OPEN, "silence": ABANDONED_TURN_SECONDS}) is False
+    assert is_working(**{**IDLE, "turn": TURN_OPEN, "silence": ABANDONED_TURN_SECONDS - 1}) is True
+
+
+def test_porzucenie_nie_dotyczy_subagentow_ani_unknown():
+    long = ABANDONED_TURN_SECONDS * 4
+    assert is_working(**{**IDLE, "turn": TURN_OPEN, "silence": long, "active_subagents": 1}) is True
+    assert is_working(**{**IDLE, "turn": TURN_UNKNOWN, "silence": long}) is True
+
+
+def test_limit_zero_wylacza_porzucanie():
+    assert is_working(**{**IDLE, "turn": TURN_OPEN, "silence": 10 ** 7, "abandoned_after": 0}) is True
+
+
+def test_porzucona_tura_nie_blokuje_wylaczenia():
+    stuck = make_session(working=False, silence=8 * 3600.0, turn=TURN_OPEN,
+                         turn_reason="turn.model_thinking")
+    assert stuck.abandoned
+    verdict = evaluate([stuck], **BASE_ARGS)
+    assert verdict.ok, verdict.blockers
+    assert "porzucona" in stuck.why or "abandoned" in stuck.why
+
+
+def test_stan_aplikacji_dla_lid_guard(tmp_path):
+    f = tmp_path / "state.json"
+    assert poweroff_armed(f) is False, "brak pliku = nie uzbrojony"
+    write_app_state(armed=True, action="shutdown", dry_run=False, path=f, now=1000.0)
+    assert poweroff_armed(f, now=1010.0) is True
+    assert poweroff_armed(f, now=1000.0 + 61) is False, "nieswiezy wpis = nie uzbrojony"
+    write_app_state(armed=True, action="shutdown", dry_run=True, path=f, now=1000.0)
+    assert poweroff_armed(f, now=1010.0) is False, "dry run nic nie wylacza"
+    write_app_state(armed=True, action="lock", dry_run=False, path=f, now=1000.0)
+    assert poweroff_armed(f, now=1010.0) is False, "lock nie wylacza komputera"
+    write_app_state(armed=False, action="shutdown", dry_run=False, path=f, now=1000.0)
+    assert poweroff_armed(f, now=1010.0) is False
+    f.write_text("{zepsuty")
+    assert poweroff_armed(f, now=1010.0) is False
+
+
+# --------------------------------------------------------------------------- #
+# Several accounts on one machine: ~/.claude and ~/.claude-<account>
+# --------------------------------------------------------------------------- #
+def _fake_root(root: Path, pid: int, name: str) -> None:
+    (root / "sessions").mkdir(parents=True)
+    (root / "projects").mkdir()
+    record = {"pid": pid, "sessionId": f"sid-{pid}", "name": name, "procStart": "1"}
+    (root / "sessions" / f"{pid}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_claude_dirs_finds_every_account_registry(monkeypatch, tmp_path: Path):
+    from monitor import claude_dirs
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # expanduser on Windows
+    (tmp_path / ".claude" / "sessions").mkdir(parents=True)
+    (tmp_path / ".claude-work" / "sessions").mkdir(parents=True)
+    (tmp_path / ".claude-noregistry").mkdir()
+    (tmp_path / ".claude.json").write_text("{}", encoding="utf-8")
+    assert claude_dirs() == [tmp_path / ".claude", tmp_path / ".claude-work"]
+
+
+def test_claude_dirs_env_override_pins_one_dir(monkeypatch, tmp_path: Path):
+    from monitor import claude_dirs
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # expanduser on Windows
+    (tmp_path / ".claude-work" / "sessions").mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "pinned"))
+    assert claude_dirs() == [tmp_path / "pinned"]
+
+
+def test_claude_dirs_without_any_registry_keeps_the_default(monkeypatch, tmp_path: Path):
+    """No registry at all must still yield a dir, so the scan reports it missing."""
+    from monitor import claude_dirs
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # expanduser on Windows
+    assert claude_dirs() == [tmp_path / ".claude"]
+
+
+def test_multi_root_scanner_sees_sessions_of_both_accounts(monkeypatch, tmp_path: Path):
+    """The bug of 2026-12-09: lid-guard read ~/.claude only, counted 0 working
+    while 3 sessions of the second account were busy."""
+    import monitor
+    from monitor import MultiRootScanner
+    a, b = tmp_path / ".claude", tmp_path / ".claude-work"
+    _fake_root(a, 101, "first")
+    _fake_root(b, 202, "second")
+    monkeypatch.setattr(monitor.SessionScanner, "_is_live_claude", lambda self, meta, proc: True)
+    monkeypatch.setattr(monitor, "probe_process", lambda pid: None)
+    monkeypatch.setattr(monitor.SessionScanner, "_cpu_percent", lambda self, proc: 0.0)
+    scanner = MultiRootScanner([a, b])
+    sessions = scanner.scan(quiet_seconds=300.0)
+    assert sorted(s.pid for s in sessions) == [101, 202]
+    assert scanner.last_error == ""
+
+
+def test_multi_root_scanner_names_the_root_in_errors(tmp_path: Path):
+    from monitor import MultiRootScanner
+    ok, broken = tmp_path / ".claude", tmp_path / ".claude-work"
+    (ok / "sessions").mkdir(parents=True)
+    (broken / "sessions").mkdir(parents=True)
+    (broken / "sessions" / "9.json").write_text("{ broken", encoding="utf-8")
+    scanner = MultiRootScanner([ok, broken])
+    assert scanner.scan(quiet_seconds=300.0) == []
+    assert scanner.last_error.startswith(".claude-work: 9.json")
+
+
+def test_multi_root_cross_check_only_with_the_real_registry(tmp_path: Path):
+    from monitor import MultiRootScanner
+    real = Path(os.path.expanduser("~")) / ".claude"
+    assert MultiRootScanner([tmp_path]).is_default_root is False
+    assert MultiRootScanner([tmp_path, real]).is_default_root is True
+
+
+def test_claude_dirs_keeps_default_even_without_its_registry(monkeypatch, tmp_path: Path):
+    """Only a second account has a registry: ~/.claude stays listed, so the scan
+    still reports it missing and the process cross-check stays on."""
+    from monitor import MultiRootScanner, claude_dirs
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # expanduser on Windows
+    (tmp_path / ".claude-work" / "sessions").mkdir(parents=True)
+    assert claude_dirs() == [tmp_path / ".claude", tmp_path / ".claude-work"]
+    scanner = MultiRootScanner()
+    scanner.scan(quiet_seconds=300.0)
+    assert scanner.last_error.startswith(".claude: ")
+
+
+def test_multi_root_scanner_picks_up_an_account_added_later(monkeypatch, tmp_path: Path):
+    from monitor import MultiRootScanner
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # expanduser on Windows
+    (tmp_path / ".claude" / "sessions").mkdir(parents=True)
+    scanner = MultiRootScanner()
+    first = scanner.scanners[0]
+    assert [s.root for s in scanner.scanners] == [tmp_path / ".claude"]
+    (tmp_path / ".claude-late" / "sessions").mkdir(parents=True)
+    scanner.scan(quiet_seconds=300.0)
+    assert [s.root for s in scanner.scanners] == [tmp_path / ".claude", tmp_path / ".claude-late"]
+    assert scanner.scanners[0] is first, "existing scanner (and its caches) must be reused"
+
+
+def test_multi_root_scanner_one_unreadable_root_keeps_the_others(monkeypatch, tmp_path: Path):
+    """Ops review 2026-12-09: an OSError from one root escaped scan(), lid-guard
+    then counted 0 working and released the inhibitor over busy sessions."""
+    import monitor
+    from monitor import MultiRootScanner
+    good, bad = tmp_path / ".claude", tmp_path / ".claude-locked"
+    _fake_root(good, 101, "busy")
+    (bad / "sessions").mkdir(parents=True)
+    monkeypatch.setattr(monitor.SessionScanner, "_is_live_claude", lambda self, meta, proc: True)
+    monkeypatch.setattr(monitor, "probe_process", lambda pid: None)
+    monkeypatch.setattr(monitor.SessionScanner, "_cpu_percent", lambda self, proc: 0.0)
+    real_scan = monitor.SessionScanner.scan
+
+    def scan(self, quiet_seconds):
+        if self.root == bad:
+            raise PermissionError(13, "Permission denied", str(bad / "sessions"))
+        return real_scan(self, quiet_seconds)
+
+    monkeypatch.setattr(monitor.SessionScanner, "scan", scan)
+    scanner = MultiRootScanner([good, bad])
+    assert [s.pid for s in scanner.scan(quiet_seconds=300.0)] == [101]
+    assert scanner.last_error.startswith(".claude-locked: ")

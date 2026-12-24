@@ -530,3 +530,25 @@ def test_zla_liczba_w_formularzu_daje_komunikat_nie_wyjatek(app_mod, monkeypatch
     fake.vars["countdown_seconds"] = _Var(raw)
     app_mod.ClaudeAutoShutdown.save_settings(fake)
     assert shown and fake.cfg == before
+
+
+def _fake_cmd(root, pid, comm, argv):
+    d = root / str(pid)
+    d.mkdir()
+    (d / "comm").write_text(comm + "\n", encoding="utf-8")
+    (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+
+
+def test_skrypt_uruchomiony_przez_interpreter_ma_wlasna_nazwe(monkeypatch, tmp_path):
+    """`bash night2.sh` i `python -I transkrybuj` musza byc widoczne dla wzorcow straznika."""
+    _fake_cmd(tmp_path, 1, "bash", ["/usr/bin/bash", "/home/u/.cache/vp-night/Night2.sh"])
+    _fake_cmd(tmp_path, 2, "python", ["/venv/bin/python", "-I", "/home/u/.local/bin/transkrybuj", "--teraz"])
+    _fake_cmd(tmp_path, 3, "python3", ["python3", "-m", "http.server"])
+    _fake_cmd(tmp_path, 4, "bash", ["/bin/bash", "-c", "echo /tmp/ffmpeg-notes.sh"])
+    _fake_cmd(tmp_path, 5, "cat", ["cat", "/tmp/assemble.py"])
+    monkeypatch.setattr(linuxprobe, "PROC_ROOT", tmp_path)
+    names = linuxprobe.process_names()
+    assert names is not None
+    assert {"night2.sh", "transkrybuj", "http.server"} <= names
+    assert not any("ffmpeg" in n for n in names)   # tresc `-c` to nie proces
+    assert "assemble.py" not in names              # argument zwyklego programu to nie skrypt

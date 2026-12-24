@@ -45,8 +45,10 @@ from i18n import (
     t,
 )
 from monitor import (
+    APP_STATE_HEARTBEAT,
+    MultiRootScanner,
     Session,
-    SessionScanner,
+    SustainedIdle,
     Verdict,
     claude_processes_without_registry,
     describe_event,
@@ -54,6 +56,7 @@ from monitor import (
     fmt_duration,
     matching_guard_processes,
     tail_events,
+    write_app_state,
 )
 
 
@@ -508,13 +511,14 @@ class MonitorThread(threading.Thread):
         self.results: queue.Queue = queue.Queue()
         self._stop = threading.Event()
         self._wake = threading.Event()
-        self.scanner = SessionScanner()
+        self.scanner = MultiRootScanner()
         self.stable_polls = 0
         self.saw_any_session = False
         self.last_session_seen = 0.0
         self.last_process_scan = 0.0
         self.cached_guard_hits: list[str] | None = []
         self.cached_stray_pids: list[int] = []
+        self.idle_filter = SustainedIdle()
 
     def stop(self) -> None:
         self._stop.set()
@@ -528,8 +532,10 @@ class MonitorThread(threading.Thread):
 
     def run(self) -> None:
         while not self._stop.is_set():
+            scanned = False
             try:
                 self._one_cycle()
+                scanned = True
             except Exception:  # noqa: BLE001 - watek pilnujacy nie moze umrzec po cichu
                 self.results.put(("error", traceback.format_exc()))
             # Konwersja MUSI byc odporna: "poll_seconds": "co 10 s" w recznie
@@ -538,8 +544,26 @@ class MonitorThread(threading.Thread):
                 delay = max(2, int(float(self.app.cfg["poll_seconds"])))
             except (TypeError, ValueError):
                 delay = int(DEFAULT_CONFIG["poll_seconds"])
-            self._wake.wait(timeout=delay)
+            self._wait_for_next_poll(delay, heartbeat=scanned)
             self._wake.clear()
+
+    def _wait_for_next_poll(self, delay: float, *, heartbeat: bool) -> None:
+        """Sleep until the next poll, keeping the lid-guard state fresh meanwhile.
+
+        No heartbeat after a failed scan: a broken monitor must go stale.
+        """
+        deadline = time.monotonic() + delay
+        while not self._stop.is_set():
+            left = deadline - time.monotonic()
+            if left <= 0 or self._wake.wait(timeout=min(left, APP_STATE_HEARTBEAT)):
+                return
+            if heartbeat and time.monotonic() < deadline:
+                self._publish_state()
+
+    def _publish_state(self) -> None:
+        cfg = self.app.cfg
+        write_app_state(armed=self.app.armed, action=str(cfg["action"]),
+                        dry_run=bool(cfg["dry_run"]))
 
     def _one_cycle(self) -> None:
         cfg = self.app.cfg
@@ -563,7 +587,8 @@ class MonitorThread(threading.Thread):
             quiet_seconds=float(cfg["quiet_seconds"]),
             armed=self.app.armed,
             stop_file_present=stop_file_present(),
-            human_idle=probe.human_idle_seconds(),
+            human_idle=self.idle_filter.update(
+                probe.human_idle_seconds(), time.time(), away=probe.user_away()),
             require_human_idle=bool(cfg["require_human_idle"]),
             human_idle_required=float(cfg["human_idle_required"]),
             allow_zero_sessions=bool(cfg["allow_zero_sessions"]),
@@ -578,6 +603,8 @@ class MonitorThread(threading.Thread):
             unregistered_pids=self.cached_stray_pids,
         )
         self.stable_polls = verdict.stable_polls
+        # Sygnal dla lid-guard: uzbrojony = nie usypiaj przy zamknieciu klapy, daj nam wylaczyc.
+        self._publish_state()
         self.results.put(("snapshot", (sessions, verdict, self.scanner.last_error)))
 
 
@@ -1564,8 +1591,11 @@ class ClaudeAutoShutdown:
             # Zamkniecie programu w trakcie odliczania ma zostawic slad w logu.
             self.countdown.cancel(t("countdown.reason.close_app"))
         self._append_log(log_line(t("log.closing")))
+        self.armed = False  # zanim watek monitora zdazy opublikowac jeszcze "uzbrojony"
         self.closing = True
         self.monitor.stop()
+        write_app_state(armed=False, action=str(self.cfg["action"]),
+                        dry_run=bool(self.cfg["dry_run"]))
         LOCK_FILE.unlink(missing_ok=True)
         self.root.destroy()
 
